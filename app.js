@@ -13,6 +13,9 @@ const state = {
   balance: 1200,
   walletBalancePaise: 0,
   walletTransactions: [],
+  topUpRequests: [],
+  activeTopUp: null,
+  pendingTopUps: [],
   isAdmin: false,
   wins: 0,
   joined: {},
@@ -143,12 +146,20 @@ function formatRupees(paise) {
   }).format(paise / 100);
 }
 
+function formatCoinAmount(paise) {
+  return `${formatCoins(paise / 100)} coins`;
+}
+
+function formatCoinMoney(paise) {
+  return `${formatCoinAmount(paise)} (${formatRupees(paise)})`;
+}
+
 function formatEntryFee(item) {
-  return firebaseConfigured ? formatRupees(item.feePaise ?? item.fee * 100) : `◈ ${formatCoins(item.fee)}`;
+  return firebaseConfigured ? formatCoinMoney(item.feePaise ?? item.fee * 100) : `◈ ${formatCoins(item.fee)}`;
 }
 
 function formatPrize(item) {
-  return firebaseConfigured ? formatRupees(item.prizePaise ?? item.prize * 100) : `◈ ${formatCoins(item.prize)}`;
+  return firebaseConfigured ? formatCoinMoney(item.prizePaise ?? item.prize * 100) : `◈ ${formatCoins(item.prize)}`;
 }
 
 function showToast(message) {
@@ -160,8 +171,8 @@ function showToast(message) {
 
 function updateBalance() {
   if (firebaseConfigured) {
-    $("#balanceSymbol").textContent = "";
-    $("#balance").textContent = formatRupees(state.walletBalancePaise);
+    $("#balanceSymbol").textContent = "◈";
+    $("#balance").textContent = formatCoins(state.walletBalancePaise / 100);
   } else {
     $("#balanceSymbol").textContent = "◈";
     $("#balance").textContent = formatCoins(state.balance);
@@ -232,12 +243,17 @@ async function loadTeamAvailability(matchId) {
 async function loadWalletData() {
   if (!firebaseUser || !firebaseServices) return;
   const { collection, doc, getDoc, getDocs, limit, orderBy, query } = firebaseServices.firestore;
-  const [wallet, transactions] = await Promise.all([
+  const [wallet, transactions, topUpRequests] = await Promise.all([
     getDoc(doc(firebaseServices.db, "users", firebaseUser.uid, "wallet", "summary")),
     getDocs(query(
       collection(firebaseServices.db, "users", firebaseUser.uid, "walletTransactions"),
       orderBy("createdAt", "desc"),
       limit(30)
+    )),
+    getDocs(query(
+      collection(firebaseServices.db, "users", firebaseUser.uid, "topUpRequests"),
+      orderBy("createdAt", "desc"),
+      limit(20)
     ))
   ]);
   state.walletBalancePaise = wallet.exists() && Number.isSafeInteger(wallet.data().balancePaise)
@@ -247,11 +263,23 @@ async function loadWalletData() {
     const transaction = snapshot.data();
     return {
       id: snapshot.id,
-      label: transaction.type === "topup" ? "UPI wallet top-up" : "Match entry",
+      label: transaction.type === "topup" ? "Manual UPI top-up approved" : "Match entry",
       amountPaise: Number.isSafeInteger(transaction.amountPaise) ? transaction.amountPaise : 0,
       createdAt: transaction.createdAt?.toMillis?.() || Date.now()
     };
   });
+  state.topUpRequests = topUpRequests.docs.map(snapshot => {
+    const request = snapshot.data();
+    return {
+      requestId: snapshot.id,
+      amountPaise: Number.isSafeInteger(request.amountPaise) ? request.amountPaise : 0,
+      status: request.status,
+      upiReference: request.upiReference || "",
+      createdAt: request.createdAt?.toMillis?.() || Date.now()
+    };
+  });
+  state.activeTopUp = state.topUpRequests.find(request =>
+    ["awaiting_payment", "pending_review"].includes(request.status)) || null;
   updateBalance();
 }
 
@@ -263,7 +291,7 @@ function setView(view) {
   $("#subtitle").textContent = {
     home: "FREE FIRE TOURNAMENTS",
     matches: "TOURNAMENT LIST",
-    wallet: firebaseConfigured ? "INR WALLET" : "VIRTUAL COIN WALLET",
+    wallet: firebaseConfigured ? "COIN WALLET" : "VIRTUAL COIN WALLET",
     ranks: "PLAYER LEADERBOARD",
     profile: "MY PROFILE",
     mode: "SELECT A MATCH",
@@ -339,7 +367,7 @@ function matchView(item) {
     <div class="match-stats">
       <div><small>ENTRY / PLAYER</small><b>${formatEntryFee(item)}</b></div>
       <div><small>PRIZE POOL</small><b>${formatPrize(item)}</b></div>
-      <div><small>PER KILL</small><b>${firebaseConfigured ? formatRupees(item.perKillPaise || 0) : `◈ ${formatCoins(item.perKill)}`}</b></div>
+      <div><small>PER KILL</small><b>${firebaseConfigured ? formatCoinMoney(item.perKillPaise || 0) : `◈ ${formatCoins(item.perKill)}`}</b></div>
     </div>
     <div class="card ${item.status === "live" ? "live" : ""}">
       <div class="card-head">
@@ -358,7 +386,7 @@ function matchView(item) {
         ${joined || isResult ? `<button class="secondary" data-action="noop">${isResult ? "Results" : "Joined ✓"}</button>` : item.status === "live" ? "" : `<button class="primary" data-select-team="${item.id}">Choose team</button>`}
       </div>
     </div>
-    <div class="card"><h3>Match rules</h3><p class="muted">${firebaseConfigured ? "Entry fees are debited from your INR wallet. Prizes are subject to organizer verification and applicable terms." : "Play fairly and follow the organizer’s instructions. Any entry fee or prize shown in this preview is demo-only and is not a real payment or guaranteed payout."}</p><p class="muted">Team size: ${teamSize} • Teams: ${item.slots}</p></div>`;
+    <div class="card"><h3>Match rules</h3><p class="muted">${firebaseConfigured ? "Entry fees are debited from your coin wallet at 1 coin = ₹1. Prizes are subject to organizer verification and applicable terms." : "Play fairly and follow the organizer’s instructions. Any entry fee or prize shown in this preview is demo-only and is not a real payment or guaranteed payout."}</p><p class="muted">Team size: ${teamSize} • Teams: ${item.slots}</p></div>`;
 }
 
 function positionsView() {
@@ -395,13 +423,13 @@ function confirmView() {
     <div class="card">
       <div class="card-head"><span>${item.art}</span><b>${escapeHtml(item.title)} • ${item.format}</b><span class="spacer"></span><span>Team ${String(state.selectedTeam).padStart(2, "0")}</span></div>
       <p class="muted">Entry fee: ${formatEntryFee(item)} × ${teamSize} player${teamSize > 1 ? "s" : ""}</p>
-      <div class="confirm-total"><span>${firebaseConfigured ? "Total entry fee" : "Total demo entry"}</span><b>${firebaseConfigured ? formatRupees(total * 100) : `◈ ${formatCoins(total)}`}</b></div>
-      <p class="muted">${firebaseConfigured ? `Wallet balance: ${formatRupees(state.walletBalancePaise)}` : `Demo wallet balance: ◈ ${formatCoins(state.balance)}`}</p>
+      <div class="confirm-total"><span>${firebaseConfigured ? "Total entry fee" : "Total demo entry"}</span><b>${firebaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</b></div>
+      <p class="muted">${firebaseConfigured ? `Wallet balance: ${formatCoinAmount(state.walletBalancePaise)} (${formatRupees(state.walletBalancePaise)})` : `Demo wallet balance: ◈ ${formatCoins(state.balance)}`}</p>
     </div>
     <form id="teamForm" class="team-form">
       ${Array.from({ length: teamSize }, (_, index) => `<label>Player ${index + 1} in-game name<input name="player${index}" maxlength="24" autocomplete="off" placeholder="Enter in-game name" required></label>`).join("")}
-      <button class="primary full" type="submit" ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? "disabled" : ""}>Confirm team • ${firebaseConfigured ? formatRupees(total * 100) : `◈ ${formatCoins(total)}`}</button>
-      ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? `<button class="secondary full" type="button" data-action="${firebaseConfigured ? "wallet" : "add-coins"}">${firebaseConfigured ? "Add money to wallet" : "Add demo coins"}</button>` : ""}
+      <button class="primary full" type="submit" ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? "disabled" : ""}>Confirm team • ${firebaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</button>
+      ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? `<button class="secondary full" type="button" data-action="${firebaseConfigured ? "wallet" : "add-coins"}">${firebaseConfigured ? "Add coins to wallet" : "Add demo coins"}</button>` : ""}
     </form>`;
 }
 
@@ -420,23 +448,48 @@ function matchesView() {
 function walletView() {
   if (firebaseConfigured) {
     if (!firebaseUser) {
-      return `<h2 class="section-title">REAL INR WALLET</h2><div class="empty"><p>Sign in to access your wallet.</p><button class="primary" data-action="profile">Sign in</button></div>`;
+      return `<h2 class="section-title">COIN WALLET</h2><div class="empty"><p>Sign in to access your wallet.</p><button class="primary" data-action="profile">Sign in</button></div>`;
     }
+    const upiId = String(window.PAYMENT_CONFIG?.upiId || "").trim();
+    const payeeName = String(window.PAYMENT_CONFIG?.payeeName || "Elite Booyah");
+    const upiAvailable = /^[a-z0-9._-]{2,256}@[a-z0-9]{2,64}$/i.test(upiId);
+    const activeRequest = state.activeTopUp?.status === "awaiting_payment" ? state.activeTopUp : null;
+    const paymentLink = activeRequest && upiAvailable
+      ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(payeeName)}&am=${(activeRequest.amountPaise / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`EliteBooyah-${activeRequest.requestId}`)}`
+      : "";
     return `
       <div class="wallet-card">
-        <small>INR WALLET BALANCE</small>
-        <strong>${formatRupees(state.walletBalancePaise)}</strong>
-        <p class="muted">Add money securely using Razorpay checkout. Your balance updates only after payment verification.</p>
+        <small>WALLET BALANCE</small>
+        <strong>${formatCoinAmount(state.walletBalancePaise)}</strong>
+        <p class="muted">1 coin = ₹1 • Current value: ${formatRupees(state.walletBalancePaise)}</p>
       </div>
-      <h2 class="section-title">ADD MONEY VIA UPI</h2>
+      <h2 class="section-title">ADD COINS VIA UPI</h2>
+      ${!upiAvailable ? `<p class="payment-note muted">Set an approved receiving UPI ID in <code>firebase-config.js</code> to accept deposits.</p>` : ""}
       <div class="action-grid topup-grid">
         ${[10_000, 50_000, 100_000, 500_000, 1_000_000].map(amount =>
-          `<button class="add" data-topup="${amount}">Add ${formatRupees(amount)}</button>`).join("")}
+          `<button class="add" data-topup="${amount}" ${upiAvailable ? "" : "disabled"}>Add ${formatCoinAmount(amount)} (${formatRupees(amount)})</button>`).join("")}
       </div>
-      <p class="muted payment-note">Withdrawals are not enabled. Match entry charges are debited from this wallet. Payment methods shown depend on Razorpay account approval.</p>
+      ${activeRequest ? `
+        <section class="card topup-instructions">
+          <h3>Complete UPI payment</h3>
+          <p>Pay <b>${formatCoinMoney(activeRequest.amountPaise)}</b> to <b>${escapeHtml(upiId)}</b>.</p>
+          <a class="primary upi-link" href="${escapeHtml(paymentLink)}">Open UPI app</a>
+          <form id="topupProofForm" class="team-form">
+            <input type="hidden" name="requestId" value="${escapeHtml(activeRequest.requestId)}">
+            <label>UPI transaction reference<input name="upiReference" maxlength="50" autocomplete="off" placeholder="Enter UTR / transaction ID" required></label>
+            <button class="primary" type="submit">Submit for manual approval</button>
+          </form>
+          <p class="muted">Coins stay pending until the operator verifies this transaction in FamApp or the receiving bank account.</p>
+        </section>` : ""}
+      ${state.activeTopUp?.status === "pending_review" ? `<div class="card"><b>Payment reference submitted</b><p class="muted">Your request is waiting for manual approval. Coins will be added only after the operator verifies payment.</p></div>` : ""}
+      <p class="muted payment-note">Withdrawals are not enabled. Match entry charges are debited from this wallet. Payment references are manually reviewed; never submit an OTP, UPI PIN, or password.</p>
+      <h2 class="section-title">TOP-UP REQUESTS</h2>
+      ${state.topUpRequests.length ? state.topUpRequests.map(request => `
+        <div class="transaction"><div><b>${formatCoinMoney(request.amountPaise)}</b><small>${escapeHtml(request.status.replaceAll("_", " "))} • ${escapeHtml(new Date(request.createdAt).toLocaleString("en-IN"))}</small></div></div>
+      `).join("") : `<div class="empty">No top-up requests yet</div>`}
       <h2 class="section-title">WALLET HISTORY</h2>
       ${state.walletTransactions.length ? state.walletTransactions.map(transaction => `
-        <div class="transaction"><div><b>${escapeHtml(transaction.label)}</b><small>${escapeHtml(new Date(transaction.createdAt).toLocaleString("en-IN"))}</small></div><b class="${transaction.amountPaise >= 0 ? "positive" : "negative"}">${transaction.amountPaise >= 0 ? "+" : ""}${formatRupees(transaction.amountPaise)}</b></div>
+        <div class="transaction"><div><b>${escapeHtml(transaction.label)}</b><small>${escapeHtml(new Date(transaction.createdAt).toLocaleString("en-IN"))}</small></div><b class="${transaction.amountPaise >= 0 ? "positive" : "negative"}">${transaction.amountPaise >= 0 ? "+" : ""}${formatCoinMoney(transaction.amountPaise)}</b></div>
       `).join("") : `<div class="empty">No wallet transactions yet</div>`}`;
   }
   const winning = state.wins;
@@ -483,7 +536,7 @@ function profileView() {
     connecting: "Connecting to Firebase…",
     ready: "Connected to Firebase. Sign in to sync your account.",
     connected: firebaseConfig.appCheckSiteKey
-      ? "Account, INR wallet, and team registrations sync with Firebase."
+      ? "Account, coin wallet, and team registrations sync with Firebase."
       : "Firebase connected. Add the App Check reCAPTCHA site key to enable payments and match actions.",
     error: "Firebase connection failed. Check project settings and try again."
   }[firebaseStatus];
@@ -514,13 +567,29 @@ function profileView() {
   `;
   const adminPanel = state.isAdmin ? `
     <section class="auth-card">
+      <h2 class="section-title">MANUAL UPI DEPOSIT APPROVALS</h2>
+      <p class="muted">Check each reference in your FamApp or bank account before approving it.</p>
+      <button class="secondary full" data-action="refresh-topups">Refresh requests</button>
+      ${state.pendingTopUps.length ? state.pendingTopUps.map(request => `
+        <div class="topup-review">
+          <b>${formatCoinMoney(request.amountPaise)}</b>
+          <small>UPI ref: ${escapeHtml(request.upiReference)}</small>
+          <small>Player UID: ${escapeHtml(request.uid)}</small>
+          <small>${escapeHtml(new Date(request.submittedAt).toLocaleString("en-IN"))}</small>
+          <div class="auth-actions">
+            <button class="primary" data-review="${escapeHtml(request.requestId)}" data-uid="${escapeHtml(request.uid)}" data-decision="approve">Approve & credit</button>
+            <button class="danger" data-review="${escapeHtml(request.requestId)}" data-uid="${escapeHtml(request.uid)}" data-decision="reject">Reject</button>
+          </div>
+        </div>`).join("") : `<div class="empty">No UPI payments are waiting for review.</div>`}
+    </section>
+    <section class="auth-card">
       <h2 class="section-title">ADMIN • SCHEDULE MATCH</h2>
       <form class="team-form" id="adminMatchForm">
         <label>Match title<input name="title" maxlength="80" placeholder="Tournament match title" required></label>
         <label>Mode<select name="modeId">${tournaments.map(mode => `<option value="${mode.id}">${escapeHtml(mode.title)}</option>`).join("")}</select></label>
         <label>Team format<select name="teamSize"><option value="1">Solo</option><option value="2">Duo</option><option value="4">Squad</option></select></label>
         <label>Number of teams<input name="capacity" type="number" min="2" max="100" value="48" required></label>
-        <label>Entry fee per player (INR)<input name="feeRupees" type="number" min="0" max="10000" value="100" required></label>
+        <label>Entry fee per player (coins; 1 coin = ₹1)<input name="feeRupees" type="number" min="0" max="10000" value="100" required></label>
         <label>Start time<input name="startAt" type="datetime-local" required></label>
         <button class="primary" type="submit">Publish match</button>
       </form>
@@ -531,7 +600,7 @@ function profileView() {
     <div class="profile-stats">
       <div><b>${Object.keys(state.joined).length}</b><small>MATCHES</small></div>
       <div><b>${state.wins}</b><small>WINS</small></div>
-      <div><b>${firebaseConfigured ? formatRupees(state.walletBalancePaise) : formatCoins(state.balance)}</b><small>${firebaseConfigured ? "INR WALLET" : "DEMO BALANCE"}</small></div>
+      <div><b>${firebaseConfigured ? formatCoins(state.walletBalancePaise / 100) : formatCoins(state.balance)}</b><small>${firebaseConfigured ? "COINS" : "DEMO BALANCE"}</small></div>
     </div>
     ${adminPanel}
     ${[
@@ -585,7 +654,7 @@ async function confirmTeam(event) {
   const teamSize = item.teamSize || (item.format === "Squad" ? 4 : item.format === "Duo" ? 2 : 1);
   const total = item.fee * teamSize;
   if (firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) {
-    showToast(firebaseConfigured ? "Not enough INR in your wallet" : "Not enough demo coins");
+    showToast(firebaseConfigured ? "Not enough coins in your wallet" : "Not enough demo coins");
     return;
   }
   const form = $("#teamForm");
@@ -629,74 +698,87 @@ async function confirmTeam(event) {
   }
   state.selectedTeam = null;
   showToast(firebaseConfigured
-    ? `Team registered • ${formatRupees(total * 100)} debited`
+    ? `Team registered • ${formatCoinMoney(total * 100)} debited`
     : total ? `Demo team registered • ${total} coins` : "Demo team registered for free!");
   setView("match");
 }
 
-function loadRazorpayCheckout() {
-  if (window.Razorpay) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Razorpay checkout could not load."));
-    document.head.append(script);
-  });
-}
-
-async function startWalletTopUp(amountPaise) {
+async function startManualTopUp(amountPaise) {
   if (!firebaseUser || !firebaseServices || firebaseStatus !== "connected") {
-    showToast("Sign in and connect Firebase to add money.");
+    showToast("Sign in and connect Firebase to add coins.");
     setView("profile");
     return;
   }
   if (!firebaseConfig.appCheckSiteKey) {
-    showToast("Add the Firebase App Check site key before enabling payments.");
+    showToast("Add the Firebase App Check site key before enabling deposits.");
+    return;
+  }
+  const upiId = String(window.PAYMENT_CONFIG?.upiId || "").trim();
+  if (!/^[a-z0-9._-]{2,256}@[a-z0-9]{2,64}$/i.test(upiId)) {
+    showToast("Configure an approved receiving UPI ID first.");
     return;
   }
   try {
-    const createOrder = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "createWalletTopUp");
-    const result = await createOrder({ amountPaise });
-    const order = result.data;
-    await loadRazorpayCheckout();
-    const checkout = new window.Razorpay({
-      key: order.keyId,
-      amount: order.amountPaise,
-      currency: order.currency,
-      name: "Elite Booyah",
-      description: "Wallet top-up",
-      order_id: order.orderId,
-      prefill: { email: firebaseUser.email || "" },
-      theme: { color: "#826cff" },
-      handler: async response => {
-        try {
-          const verify = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "verifyWalletTopUp");
-          const verified = await verify({
-            paymentId: order.paymentId,
-            orderId: response.razorpay_order_id,
-            providerPaymentId: response.razorpay_payment_id,
-            signature: response.razorpay_signature
-          });
-          state.walletBalancePaise = verified.data.balancePaise;
-          await loadWalletData();
-          showToast("Payment verified and wallet credited.");
-          setView("wallet");
-        } catch (error) {
-          console.error("Razorpay payment verification failed:", error);
-          showToast("Payment received but not yet verified. Your wallet will update after verification.");
-        }
-      },
-      modal: { ondismiss: () => showToast("Payment window closed.") }
-    });
-    checkout.on("payment.failed", response => {
-      console.error("Razorpay payment failed:", response.error);
-      showToast(response.error?.description || "Payment failed. No wallet credit was added.");
-    });
-    checkout.open();
+    const createRequest = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "createTopUpRequest");
+    const result = await createRequest({ amountPaise });
+    state.activeTopUp = { ...result.data, status: "awaiting_payment" };
+    await loadWalletData();
+    setView("wallet");
+    showToast("Top-up request ready. Pay by UPI, then submit its transaction reference.");
   } catch (error) {
-    console.error("Could not start wallet top-up:", error);
-    showToast(error.message || "Could not start payment.");
+    console.error("Could not create manual UPI top-up:", error);
+    showToast(error.message || "Could not start the top-up request.");
+  }
+}
+
+async function submitTopUpReference(event) {
+  event.preventDefault();
+  const form = $("#topupProofForm");
+  if (!form?.reportValidity() || !firebaseServices) return;
+  if (!firebaseConfig.appCheckSiteKey) {
+    showToast("Add the Firebase App Check site key before enabling deposits.");
+    return;
+  }
+  const values = new FormData(form);
+  try {
+    const submit = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "submitTopUpReference");
+    await submit({
+      requestId: String(values.get("requestId") || ""),
+      upiReference: String(values.get("upiReference") || "").trim()
+    });
+    await loadWalletData();
+    if (state.isAdmin) await loadPendingTopUps();
+    render();
+    showToast("Reference submitted; coins are pending manual approval.");
+  } catch (error) {
+    console.error("Could not submit UPI reference:", error);
+    showToast(error.message || "Could not submit the payment reference.");
+  }
+}
+
+async function loadPendingTopUps() {
+  if (!state.isAdmin || !firebaseServices) return;
+  const list = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "listPendingTopUps");
+  const result = await list();
+  state.pendingTopUps = Array.isArray(result.data.requests) ? result.data.requests : [];
+}
+
+async function reviewPendingTopUp(uid, requestId, decision) {
+  if (!firebaseServices || !state.isAdmin || !firebaseConfig.appCheckSiteKey) {
+    showToast("Admin access and Firebase App Check are required.");
+    return;
+  }
+  try {
+    const review = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "reviewTopUp");
+    const result = await review({ uid, requestId, decision });
+    if (uid === firebaseUser.uid) state.walletBalancePaise = result.data.balancePaise;
+    await loadPendingTopUps();
+    if (uid === firebaseUser.uid) await loadWalletData();
+    render();
+    showToast(decision === "approve" ? "Payment approved and coins credited." : "Payment request rejected.");
+  } catch (error) {
+    console.error("Could not review UPI top-up:", error);
+    showToast(error.message || "Could not review this payment request.");
   }
 }
 
@@ -772,6 +854,12 @@ document.addEventListener("click", event => {
     if (value === "withdraw") showToast("Demo only: withdrawals are not available");
     if (value === "wallet") setView("wallet");
     if (value === "profile") setView("profile");
+    if (value === "refresh-topups") {
+      void loadPendingTopUps().then(render).catch(error => {
+        console.error("Could not load top-up approvals:", error);
+        showToast("Could not load payment requests.");
+      });
+    }
     if (value === "support") showToast("Customer support: Telegram");
     if (value === "share") showToast("Elite Booyah link copied");
     if (["stats","report","refs","about","matches"].includes(value)) showToast(`${value[0].toUpperCase() + value.slice(1)} section`);
@@ -781,12 +869,18 @@ document.addEventListener("click", event => {
   if (authAction) void handleAuthAction(authAction.dataset.auth);
 
   const topup = event.target.closest("[data-topup]");
-  if (topup) void startWalletTopUp(Number(topup.dataset.topup));
+  if (topup) void startManualTopUp(Number(topup.dataset.topup));
+
+  const review = event.target.closest("[data-review]");
+  if (review) {
+    void reviewPendingTopUp(review.dataset.uid, review.dataset.review, review.dataset.decision);
+  }
 });
 
 main.addEventListener("submit", event => {
   if (event.target.id === "teamForm") void confirmTeam(event);
   if (event.target.id === "adminMatchForm") void createMatchFromForm(event);
+  if (event.target.id === "topupProofForm") void submitTopUpReference(event);
 });
 
 async function syncFirebaseUser(user) {
@@ -955,6 +1049,9 @@ async function initializeFirebase() {
       state.isAdmin = false;
       state.walletBalancePaise = 0;
       state.walletTransactions = [];
+      state.topUpRequests = [];
+      state.activeTopUp = null;
+      state.pendingTopUps = [];
       if (user) {
         firebaseStatus = "connecting";
         render();
@@ -962,6 +1059,14 @@ async function initializeFirebase() {
           await syncFirebaseUser(user);
           await loadWalletData();
           firebaseStatus = "connected";
+          if (state.isAdmin) {
+            try {
+              await loadPendingTopUps();
+            } catch (error) {
+              console.error("Could not load admin top-up queue:", error);
+              showToast("Could not load manual UPI approvals.");
+            }
+          }
         } catch (error) {
           firebaseStatus = "error";
           console.error("Could not sync Firebase account:", error);

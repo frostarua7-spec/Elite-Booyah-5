@@ -9,3 +9,9 @@ window.FIREBASE_CONFIG = {
   appId: "",
   appCheckSiteKey: ""
 };
+
+// This is a public receiving address, not a payment credential.
+window.PAYMENT_CONFIG = {
+  upiId: "",
+  payeeName: "Elite Booyah"
+};

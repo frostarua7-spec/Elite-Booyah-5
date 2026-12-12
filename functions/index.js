@@ -3,20 +3,16 @@
 const crypto = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestore");
-const { defineSecret } = require("firebase-functions/params");
-const { HttpsError, onCall, onRequest } = require("firebase-functions/v2/https");
+const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { setGlobalOptions } = require("firebase-functions/v2");
-const Razorpay = require("razorpay");
 
 initializeApp();
 setGlobalOptions({ region: "asia-south1", maxInstances: 10 });
 
 const db = getFirestore();
-const razorpayKeyId = defineSecret("RAZORPAY_KEY_ID");
-const razorpayKeySecret = defineSecret("RAZORPAY_KEY_SECRET");
-const razorpayWebhookSecret = defineSecret("RAZORPAY_WEBHOOK_SECRET");
 const TOP_UP_AMOUNTS_PAISE = new Set([10_000, 50_000, 100_000, 500_000, 1_000_000]);
 const MAX_TEAM_CAPACITY = 100;
+const REQUEST_ID_PATTERN = /^[a-f0-9-]{36}$/i;
 
 function requireUid(request) {
   if (!request.auth) {
@@ -25,216 +21,190 @@ function requireUid(request) {
   return request.auth.uid;
 }
 
-function razorpayClient() {
-  return new Razorpay({
-    key_id: razorpayKeyId.value(),
-    key_secret: razorpayKeySecret.value()
-  });
-}
-
-function safeEqualHex(left, right) {
-  if (typeof left !== "string" || typeof right !== "string" ||
-      !/^[a-f0-9]+$/i.test(left) || !/^[a-f0-9]+$/i.test(right)) {
-    return false;
+function requireAdmin(request) {
+  if (!request.auth || request.auth.token.admin !== true) {
+    throw new HttpsError("permission-denied", "Admin access is required.");
   }
-  const leftBuffer = Buffer.from(left, "hex");
-  const rightBuffer = Buffer.from(right, "hex");
-  return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
+  return request.auth.uid;
 }
 
 function walletRef(uid) {
   return db.doc(`users/${uid}/wallet/summary`);
 }
 
-function paymentRef(id) {
-  return db.doc(`walletPayments/${id}`);
+function topUpRequestRef(uid, requestId) {
+  return db.doc(`users/${uid}/topUpRequests/${requestId}`);
 }
 
-function razorpaySignature(orderId, paymentId) {
-  return crypto.createHmac("sha256", razorpayKeySecret.value())
-    .update(`${orderId}|${paymentId}`)
-    .digest("hex");
+function referenceKey(value) {
+  return crypto.createHash("sha256").update(value.toUpperCase()).digest("hex");
 }
 
-async function creditWallet(paymentId, providerPayment) {
-  const paymentDocument = paymentRef(paymentId);
-  const paymentSnapshot = await paymentDocument.get();
-  if (!paymentSnapshot.exists) {
-    throw new Error("Wallet payment record was not found.");
-  }
-  const payment = paymentSnapshot.data();
-  if (providerPayment.order_id !== payment.orderId ||
-      providerPayment.amount !== payment.amountPaise ||
-      providerPayment.currency !== "INR" ||
-      providerPayment.status !== "captured") {
-    throw new Error("Captured payment details do not match the wallet order.");
-  }
-
-  const summaryDocument = walletRef(payment.uid);
-  const transactionDocument = db.doc(`users/${payment.uid}/walletTransactions/${paymentId}`);
-  await db.runTransaction(async transaction => {
-    const [currentPayment, currentSummary] = await Promise.all([
-      transaction.get(paymentDocument),
-      transaction.get(summaryDocument)
-    ]);
-    if (!currentPayment.exists) {
-      throw new Error("Wallet payment record was not found.");
-    }
-    if (currentPayment.data().status === "credited") return;
-    if (currentPayment.data().status !== "pending" ||
-        currentPayment.data().orderId !== providerPayment.order_id) {
-      throw new Error("Wallet payment is not pending.");
-    }
-
-    const currentBalance = currentSummary.exists ? currentSummary.data().balancePaise : 0;
-    if (!Number.isSafeInteger(currentBalance) || currentBalance < 0) {
-      throw new Error("Wallet balance is invalid.");
-    }
-    transaction.set(summaryDocument, {
-      balancePaise: currentBalance + payment.amountPaise,
-      currency: "INR",
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    transaction.set(transactionDocument, {
-      type: "topup",
-      status: "completed",
-      amountPaise: payment.amountPaise,
-      currency: "INR",
-      createdAt: FieldValue.serverTimestamp(),
-      provider: "razorpay",
-      providerPaymentId: providerPayment.id
-    });
-    transaction.update(paymentDocument, {
-      status: "credited",
-      providerPaymentId: providerPayment.id,
-      creditedAt: FieldValue.serverTimestamp()
-    });
-  });
-}
-
-exports.createWalletTopUp = onCall({
-  secrets: [razorpayKeyId, razorpayKeySecret],
-  enforceAppCheck: true
-}, async request => {
+exports.createTopUpRequest = onCall({ enforceAppCheck: true }, async request => {
   const uid = requireUid(request);
   const amountPaise = Number(request.data?.amountPaise);
   if (!Number.isSafeInteger(amountPaise) || !TOP_UP_AMOUNTS_PAISE.has(amountPaise)) {
     throw new HttpsError("invalid-argument", "Choose one of the listed top-up amounts.");
   }
+
   const rateLimitDocument = db.doc(`walletTopUpLimits/${uid}`);
   await db.runTransaction(async transaction => {
     const previous = await transaction.get(rateLimitDocument);
     const lastCreatedAt = previous.exists ? previous.data().lastCreatedAt?.toMillis?.() || 0 : 0;
     if (Date.now() - lastCreatedAt < 10_000) {
-      throw new HttpsError("resource-exhausted", "Wait a few seconds before starting another top-up.");
+      throw new HttpsError("resource-exhausted", "Wait a few seconds before starting another request.");
     }
     transaction.set(rateLimitDocument, { lastCreatedAt: Timestamp.now() });
   });
 
-  const id = crypto.randomUUID();
-  const record = paymentRef(id);
-  await record.create({
+  const requestId = crypto.randomUUID();
+  await topUpRequestRef(uid, requestId).create({
     uid,
     amountPaise,
     currency: "INR",
-    status: "creating",
+    status: "awaiting_payment",
     createdAt: FieldValue.serverTimestamp()
   });
-
-  try {
-    const order = await razorpayClient().orders.create({
-      amount: amountPaise,
-      currency: "INR",
-      receipt: id,
-      notes: { uid, walletPaymentId: id }
-    });
-    await record.update({
-      orderId: order.id,
-      status: "pending",
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    return { paymentId: id, orderId: order.id, amountPaise, currency: "INR", keyId: razorpayKeyId.value() };
-  } catch (error) {
-    await record.update({ status: "failed", updatedAt: FieldValue.serverTimestamp() });
-    console.error("Razorpay order creation failed:", error);
-    throw new HttpsError("unavailable", "Could not start the payment. Please try again.");
-  }
+  return { requestId, amountPaise, currency: "INR" };
 });
 
-exports.verifyWalletTopUp = onCall({
-  secrets: [razorpayKeySecret],
-  enforceAppCheck: true
-}, async request => {
+exports.submitTopUpReference = onCall({ enforceAppCheck: true }, async request => {
   const uid = requireUid(request);
-  const { paymentId, orderId, providerPaymentId, signature } = request.data || {};
-  if (![paymentId, orderId, providerPaymentId, signature].every(value =>
-    typeof value === "string" && value.length > 0 && value.length <= 200)) {
-    throw new HttpsError("invalid-argument", "Payment verification data is incomplete.");
+  const { requestId, upiReference } = request.data || {};
+  if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId) ||
+      typeof upiReference !== "string" || !/^[a-z0-9-]{6,50}$/i.test(upiReference.trim())) {
+    throw new HttpsError("invalid-argument", "Enter a valid UPI transaction reference.");
   }
-
-  const record = await paymentRef(paymentId).get();
-  if (!record.exists || record.data().uid !== uid || record.data().orderId !== orderId) {
-    throw new HttpsError("permission-denied", "This payment does not belong to your account.");
-  }
-  if (!safeEqualHex(razorpaySignature(orderId, providerPaymentId), signature)) {
-    throw new HttpsError("permission-denied", "Payment signature is invalid.");
-  }
+  const normalizedReference = upiReference.trim().toUpperCase();
+  const referenceId = referenceKey(normalizedReference);
+  const requestDocument = topUpRequestRef(uid, requestId);
+  const referenceDocument = db.doc(`upiReferences/${referenceId}`);
 
   try {
-    const payment = await razorpayClient().payments.fetch(providerPaymentId);
-    if (payment.order_id !== orderId || payment.status !== "captured") {
-      throw new HttpsError("failed-precondition", "Payment has not been captured.");
-    }
-    await creditWallet(paymentId, payment);
-    const summary = await walletRef(uid).get();
-    return { balancePaise: summary.exists ? summary.data().balancePaise : 0 };
+    await db.runTransaction(async transaction => {
+      const [topUpRequest, existingReference] = await Promise.all([
+        transaction.get(requestDocument),
+        transaction.get(referenceDocument)
+      ]);
+      if (!topUpRequest.exists || topUpRequest.data().uid !== uid) {
+        throw new HttpsError("not-found", "Top-up request not found.");
+      }
+      if (topUpRequest.data().status !== "awaiting_payment") {
+        throw new HttpsError("failed-precondition", "This request has already been submitted.");
+      }
+      if (existingReference.exists) {
+        throw new HttpsError("already-exists", "That UPI reference has already been submitted.");
+      }
+      transaction.create(referenceDocument, {
+        uid,
+        requestId,
+        status: "pending_review",
+        createdAt: FieldValue.serverTimestamp()
+      });
+      transaction.update(requestDocument, {
+        status: "pending_review",
+        upiReference: normalizedReference,
+        referenceKey: referenceId,
+        submittedAt: FieldValue.serverTimestamp()
+      });
+    });
+    return { status: "pending_review" };
   } catch (error) {
     if (error instanceof HttpsError) throw error;
-    console.error("Wallet top-up verification failed:", error);
-    throw new HttpsError("unavailable", "Could not verify the payment. Contact support if money was deducted.");
+    console.error("Could not submit UPI reference:", error);
+    throw new HttpsError("internal", "Could not submit the payment reference.");
   }
 });
 
-exports.razorpayWebhook = onRequest({
-  secrets: [razorpayKeySecret, razorpayWebhookSecret],
-  timeoutSeconds: 60
-}, async (request, response) => {
-  if (request.method !== "POST") {
-    response.status(405).send("Method not allowed");
-    return;
-  }
-  const signature = request.get("x-razorpay-signature");
-  const expected = crypto.createHmac("sha256", razorpayWebhookSecret.value())
-    .update(request.rawBody)
-    .digest("hex");
-  if (!safeEqualHex(expected, signature)) {
-    response.status(401).send("Invalid webhook signature");
-    return;
+exports.listPendingTopUps = onCall({ enforceAppCheck: true }, async request => {
+  requireAdmin(request);
+  const pending = await db.collectionGroup("topUpRequests")
+    .where("status", "==", "pending_review")
+    .limit(50)
+    .get();
+  return {
+    requests: pending.docs.map(snapshot => {
+      const data = snapshot.data();
+      return {
+        uid: data.uid,
+        requestId: snapshot.id,
+        amountPaise: data.amountPaise,
+        upiReference: data.upiReference,
+        submittedAt: data.submittedAt?.toMillis?.() || 0
+      };
+    })
+  };
+});
+
+exports.reviewTopUp = onCall({ enforceAppCheck: true }, async request => {
+  const reviewerUid = requireAdmin(request);
+  const { uid, requestId, decision } = request.data || {};
+  if (typeof uid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(uid) ||
+      typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId) ||
+      !["approve", "reject"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "Top-up review details are invalid.");
   }
 
-  const event = request.body?.event;
-  const entity = request.body?.payload?.payment?.entity;
-  if (event === "payment.captured" && typeof entity?.order_id === "string") {
-    try {
-      const payments = await db.collection("walletPayments")
-        .where("orderId", "==", entity.order_id)
-        .limit(1)
-        .get();
-      if (!payments.empty) {
-        await creditWallet(payments.docs[0].id, entity);
+  const requestDocument = topUpRequestRef(uid, requestId);
+  const summaryDocument = walletRef(uid);
+  const ledgerDocument = db.doc(`users/${uid}/walletTransactions/topup_${requestId}`);
+  try {
+    let updatedBalance = 0;
+    await db.runTransaction(async transaction => {
+      const currentRequest = await transaction.get(requestDocument);
+      if (!currentRequest.exists || currentRequest.data().status !== "pending_review") {
+        throw new HttpsError("failed-precondition", "Top-up request is no longer awaiting review.");
       }
-    } catch (error) {
-      console.error("Razorpay webhook could not credit wallet:", error);
-      response.status(500).send("Wallet credit failed");
-      return;
-    }
+      const topUp = currentRequest.data();
+      const summary = await transaction.get(summaryDocument);
+      const currentBalance = summary.exists ? summary.data().balancePaise : 0;
+      if (!Number.isSafeInteger(currentBalance) || currentBalance < 0 ||
+          !Number.isSafeInteger(topUp.amountPaise) || !TOP_UP_AMOUNTS_PAISE.has(topUp.amountPaise)) {
+        throw new HttpsError("failed-precondition", "Wallet or top-up amount is invalid.");
+      }
+      updatedBalance = currentBalance;
+      if (decision === "approve") {
+        const existingLedger = await transaction.get(ledgerDocument);
+        if (existingLedger.exists) {
+          throw new HttpsError("already-exists", "This top-up has already been credited.");
+        }
+        updatedBalance += topUp.amountPaise;
+        transaction.set(summaryDocument, {
+          balancePaise: updatedBalance,
+          currency: "INR",
+          updatedAt: FieldValue.serverTimestamp()
+        });
+        transaction.create(ledgerDocument, {
+          type: "topup",
+          status: "completed",
+          amountPaise: topUp.amountPaise,
+          currency: "INR",
+          provider: "manual_upi",
+          upiReference: topUp.upiReference,
+          createdAt: FieldValue.serverTimestamp()
+        });
+      }
+      transaction.update(requestDocument, {
+        status: decision === "approve" ? "approved" : "rejected",
+        reviewedAt: FieldValue.serverTimestamp(),
+        reviewedBy: reviewerUid
+      });
+      if (topUp.referenceKey) {
+        transaction.update(db.doc(`upiReferences/${topUp.referenceKey}`), {
+          status: decision === "approve" ? "approved" : "rejected",
+          reviewedAt: FieldValue.serverTimestamp()
+        });
+      }
+    });
+    return { status: decision === "approve" ? "approved" : "rejected", balancePaise: updatedBalance };
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    console.error("Could not review top-up:", error);
+    throw new HttpsError("internal", "Could not review the top-up request.");
   }
-  response.status(200).send("ok");
 });
 
-exports.joinMatch = onCall({
-  enforceAppCheck: true
-}, async request => {
+exports.joinMatch = onCall({ enforceAppCheck: true }, async request => {
   const uid = requireUid(request);
   const { matchId, team, players } = request.data || {};
   if (typeof matchId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(matchId) ||
@@ -309,7 +279,7 @@ exports.joinMatch = onCall({
         joinedAt: FieldValue.serverTimestamp()
       });
       transaction.set(matchDocument, {
-        filledTeams: (match.filledTeams || 0) + 1,
+        filledTeams: match.filledTeams + 1,
         updatedAt: FieldValue.serverTimestamp()
       }, { merge: true });
       transaction.create(ledgerDocument, {

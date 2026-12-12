@@ -263,8 +263,15 @@ button { cursor: pointer; }
 .team-form input:focus { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .team-form select:focus { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .team-form button:disabled { opacity: .5; cursor: not-allowed; }
-.topup-grid button { min-height: 48px; }
+.topup-grid button { min-height: 48px; font-size: 11px; line-height: 1.3; }
 .payment-note { margin: 10px 2px 16px; }
+.upi-link { display: inline-block; margin-bottom: 12px; color: #fff; text-decoration: none; }
+.topup-instructions h3 { margin: 0 0 10px; }
+.topup-instructions p { line-height: 1.5; }
+.topup-review { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid var(--stroke); }
+.topup-review small { color: var(--muted); overflow-wrap: anywhere; }
+.topup-review .auth-actions { margin-top: 5px; }
+.topup-review button { font-size: 11px; padding: 9px 5px; }
 .confirm-total { display: flex; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--stroke); font-size: 13px; }
 .confirm-total b { color: var(--green); }
 .registration { display: grid; gap: 4px; padding: 10px; margin: 12px 0; border-radius: 10px; background: #101827; }

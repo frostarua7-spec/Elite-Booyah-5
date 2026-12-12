@@ -35,6 +35,11 @@ service cloud.firestore {
         allow read: if owns(userId);
         allow write: if false;
       }
+
+      match /topUpRequests/{requestId} {
+        allow read: if owns(userId);
+        allow write: if false;
+      }
     }
 
     match /matches/{matchId} {
@@ -47,7 +52,7 @@ service cloud.firestore {
       }
     }
 
-    match /walletPayments/{paymentId} {
+    match /upiReferences/{referenceId} {
       allow read, write: if false;
     }
   }
