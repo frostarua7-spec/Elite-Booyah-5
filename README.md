@@ -1,49 +1,52 @@
 # Elite Booyah
 
-Mobile-first Free Fire tournament app with Firebase Authentication, Firestore-backed matches and registrations, and an INR wallet with manually verified UPI deposits.
+Mobile-first Free Fire tournament app with Supabase Authentication and PostgreSQL. Match registration, wallet debits, UPI top-up approval, and ledger writes are enforced by database transactions and protected functions.
 
-## Run locally
+## Set up Supabase
+
+1. Create a Supabase project and open **SQL Editor**. Run the complete `supabase/schema.sql` file to create the tables, row-level security policies, signup trigger, and protected database functions.
+2. In **Authentication → Providers**, enable Email. Configure the project Site URL and allowed redirect URLs for your deployed app.
+3. Copy the project URL and public anon/publishable key from **Project Settings → API** into `supabase-config.js`:
+
+   ```js
+   window.SUPABASE_CONFIG = {
+     url: "https://YOUR_PROJECT.supabase.co",
+     anonKey: "YOUR_PUBLIC_ANON_KEY"
+   };
+   ```
+
+   These browser settings are public. Never put a `service_role` key, database password, or other secret in the app or chat.
+4. Set `window.PAYMENT_CONFIG.upiId` in the same file to the approved receiving UPI ID. This is public payment information, not a PIN or password.
+5. Create an account in the app and confirm the email if confirmation is enabled. Promote the tournament operator in the Supabase SQL Editor, replacing the email with that operator's account email:
+
+   ```sql
+   update public.profiles
+   set role = 'admin'
+   where id = (select id from auth.users where email = 'operator@example.com');
+   ```
+
+   Sign out and back in. The Profile page then provides match scheduling and manual top-up approvals.
+
+## Run and deploy
+
+With blank Supabase settings, the app stays in local demo mode; simulated balances, schedules, and registrations are not real. Run locally with:
 
 ```bash
 npm start
 ```
 
-Open `http://localhost:3000`. To build and serve the production files:
+For static production files:
 
 ```bash
 npm run build
-npm run start:prod
 ```
 
-With blank Firebase settings the app runs in demo mode. Demo balances, schedules, team availability, sample ranks, and results are local preview data and are not real money or registrations.
-
-## Configure Firebase and FamApp UPI
-
-1. Create a Firebase project, register a web app, enable **Authentication → Email/Password**, create Firestore, and enable Firebase App Check with a reCAPTCHA v3 site key. Add the public web-app settings and site key to `firebase-config.js`.
-2. Set `window.PAYMENT_CONFIG.upiId` to the UPI ID that is approved to receive your payments. This address is public. Do not put an app PIN, OTP, password, or banking credential in the app.
-3. Install the Firebase CLI, select the project with `firebase use --add`, and install Cloud Function dependencies with `npm --prefix functions install`.
-4. Deploy the backend, Firestore rules, and hosting:
-
-   ```bash
-   npm run build
-   firebase deploy --only functions,firestore:rules,hosting
-   ```
-
-5. Create a Firebase Email/Password account for the tournament operator. Grant its UID the admin claim using Application Default Credentials (keep the service-account file outside this repository):
-
-   ```bash
-   GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/admin-service-account.json" \
-     npm --prefix functions run set-admin -- FIREBASE_AUTH_UID
-   ```
-
-   Sign out and back in to refresh the account claim. The Profile page then provides match scheduling and pending top-up approvals.
-
-Cloud Functions run in `asia-south1` and require the Firebase Blaze plan. Players open a UPI payment link, pay using FamApp or another compatible UPI app, then submit the UPI transaction reference. The operator must independently verify each payment in their FamApp/bank account before approving it. Submitting a reference alone never credits coins. This is manual payment review, not a FamApp API integration or automatic bank verification.
+The included `netlify.toml` configures Netlify to publish `dist`. Connect the repository to Netlify and deploy the branch; the Netlify site URL must also be added to Supabase's Site URL and redirect URL settings.
 
 ## Wallet and match controls
 
-**1 coin = ₹1.** Wallet and match amounts are stored in paise by the server, so coin balances and ₹ values stay aligned. Top-ups are limited to ₹100, ₹500, ₹1,000, ₹5,000, and ₹10,000. Existing demo balances are not migrated.
+**1 coin = ₹1.** Wallet values are stored in paise. Top-ups are ₹100, ₹500, ₹1,000, ₹5,000, or ₹10,000. Existing demo balances are not migrated.
 
-Only the server can approve a manual UPI top-up, credit the wallet, reserve a team, deduct entry fees, or create registrations. Firestore rules prevent clients from writing those records. Withdrawals and prize payouts are not enabled; they need additional business approval, identity/KYC controls, payout infrastructure, fraud handling, and legal review. Confirm that paid tournament entry and prizes are permitted in each intended jurisdiction before accepting live payments.
+Players pay through a UPI link and submit the transaction reference. The operator must independently verify the payment in FamApp or the receiving bank account before approving it. This is manual review, not an official FamApp API integration or automated payment verification. Submitting a reference alone never credits coins.
 
-Match documents are created by the admin form. Match fields and team reservations are read-only to clients; callable Cloud Functions perform privileged writes. Match results/rankings are not yet published from an organizer workflow.
+Row-level security blocks clients from writing wallet balances, registrations, payment requests, or matches. Database functions perform privileged writes atomically and check the caller's authenticated user/admin role. Withdrawals and prize payouts are disabled; review applicable business, identity, fraud, and legal requirements before accepting live payments. Match results and rankings are not yet published from an organizer workflow.

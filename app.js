@@ -1,10 +1,9 @@
-const FIREBASE_VERSION = "11.10.0";
-const firebaseConfig = window.FIREBASE_CONFIG || {};
-const firebaseConfigured = ["apiKey", "authDomain", "projectId", "appId"]
-  .every(key => typeof firebaseConfig[key] === "string" && firebaseConfig[key].trim());
-let firebaseServices = null;
-let firebaseUser = null;
-let firebaseStatus = firebaseConfigured ? "connecting" : "demo";
+const supabaseConfig = window.SUPABASE_CONFIG || {};
+const supabaseConfigured = ["url", "anonKey"]
+  .every(key => typeof supabaseConfig[key] === "string" && supabaseConfig[key].trim());
+let supabaseServices = null;
+let supabaseUser = null;
+let supabaseStatus = supabaseConfigured ? "connecting" : "demo";
 const pendingJoins = new Set();
 
 const state = {
@@ -51,9 +50,9 @@ function restoreLocalState(uid = null) {
 restoreLocalState();
 
 function saveState() {
-  if (firebaseConfigured) return;
+  if (supabaseConfigured) return;
   try {
-    const key = `elite-booyah-state:${firebaseUser?.uid || "guest"}`;
+    const key = `elite-booyah-state:${supabaseUser?.uid || "guest"}`;
     localStorage.setItem(key, JSON.stringify({
       balance: state.balance,
       wins: state.wins,
@@ -155,11 +154,11 @@ function formatCoinMoney(paise) {
 }
 
 function formatEntryFee(item) {
-  return firebaseConfigured ? formatCoinMoney(item.feePaise ?? item.fee * 100) : `◈ ${formatCoins(item.fee)}`;
+  return supabaseConfigured ? formatCoinMoney(item.feePaise ?? item.fee * 100) : `◈ ${formatCoins(item.fee)}`;
 }
 
 function formatPrize(item) {
-  return firebaseConfigured ? formatCoinMoney(item.prizePaise ?? item.prize * 100) : `◈ ${formatCoins(item.prize)}`;
+  return supabaseConfigured ? formatCoinMoney(item.prizePaise ?? item.prize * 100) : `◈ ${formatCoins(item.prize)}`;
 }
 
 function showToast(message) {
@@ -170,7 +169,7 @@ function showToast(message) {
 }
 
 function updateBalance() {
-  if (firebaseConfigured) {
+  if (supabaseConfigured) {
     $("#balanceSymbol").textContent = "◈";
     $("#balance").textContent = formatCoins(state.walletBalancePaise / 100);
   } else {
@@ -179,103 +178,100 @@ function updateBalance() {
   }
 }
 
-function validColors(colors, fallback) {
-  if (!Array.isArray(colors) || colors.length !== 2 ||
-      colors.some(color => typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color))) {
-    return fallback;
-  }
-  return colors;
-}
-
 async function loadRemoteMatches() {
-  if (!firebaseServices) return;
-  const { collection, getDocs } = firebaseServices.firestore;
-  const matches = await getDocs(collection(firebaseServices.db, "matches"));
-  matchInstances = matches.docs.flatMap(snapshot => {
-    const data = snapshot.data();
-    const mode = tournaments.find(item => item.id === data.modeId);
-    const startAt = data.startAt?.toMillis?.() || 0;
-    if (!mode || !["live", "upcoming", "results"].includes(data.status) ||
-        ![1, 2, 4].includes(data.teamSize) || !Number.isSafeInteger(data.capacity) ||
-        data.capacity < 1 || data.capacity > 100 || !Number.isSafeInteger(data.entryFeePaise) ||
-        data.entryFeePaise < 0 || !startAt) {
+  if (!supabaseServices) return;
+  const { data, error } = await supabaseServices.client
+    .from("matches")
+    .select("*")
+    .order("start_at", { ascending: true });
+  if (error) throw error;
+  matchInstances = (data || []).flatMap(match => {
+    const mode = tournaments.find(item => item.id === match.mode_id);
+    const startAt = Date.parse(match.start_at);
+    if (!mode || !["live", "upcoming", "results"].includes(match.status) ||
+        ![1, 2, 4].includes(match.team_size) || !Number.isSafeInteger(match.capacity) ||
+        match.capacity < 1 || match.capacity > 100 || !Number.isSafeInteger(match.entry_fee_paise) ||
+        match.entry_fee_paise < 0 || !Number.isFinite(startAt)) {
       return [];
     }
     return [{
-      id: snapshot.id,
+      id: match.id,
       modeId: mode.id,
       modeIndex: tournaments.indexOf(mode),
-      title: typeof data.title === "string" ? data.title : mode.title,
+      title: typeof match.title === "string" ? match.title : mode.title,
       category: mode.category,
-      feePaise: data.entryFeePaise,
-      fee: Math.floor(data.entryFeePaise / 100),
-      slots: data.capacity,
+      feePaise: match.entry_fee_paise,
+      fee: Math.floor(match.entry_fee_paise / 100),
+      slots: match.capacity,
       art: mode.art,
-      colors: validColors(data.colors, mode.colors),
-      format: data.teamSize === 4 ? "Squad" : data.teamSize === 2 ? "Duo" : "Solo",
-      teamSize: data.teamSize,
-      filled: Number.isSafeInteger(data.filledTeams) ? data.filledTeams : 0,
-      status: data.status,
+      colors: mode.colors,
+      format: match.team_size === 4 ? "Squad" : match.team_size === 2 ? "Duo" : "Solo",
+      teamSize: match.team_size,
+      filled: Number.isSafeInteger(match.filled_teams) ? match.filled_teams : 0,
+      status: match.status,
       startAt,
       time: new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit" }).format(new Date(startAt)),
-      prizePaise: Number.isSafeInteger(data.prizePaise) ? data.prizePaise : 0,
-      prize: Number.isSafeInteger(data.prizePaise) ? Math.floor(data.prizePaise / 100) : 0,
-      perKillPaise: Number.isSafeInteger(data.perKillPaise) ? data.perKillPaise : 0,
-      perKill: Number.isSafeInteger(data.perKillPaise) ? Math.floor(data.perKillPaise / 100) : 0
+      prizePaise: Number.isSafeInteger(match.prize_paise) ? match.prize_paise : 0,
+      prize: Number.isSafeInteger(match.prize_paise) ? Math.floor(match.prize_paise / 100) : 0,
+      perKillPaise: Number.isSafeInteger(match.per_kill_paise) ? match.per_kill_paise : 0,
+      perKill: Number.isSafeInteger(match.per_kill_paise) ? Math.floor(match.per_kill_paise / 100) : 0
     }];
   }).sort((left, right) => left.startAt - right.startAt);
 }
 
 async function loadTeamAvailability(matchId) {
-  if (!firebaseServices || !firebaseConfigured) {
+  if (!supabaseServices || !supabaseConfigured) {
     const item = matchInstances.find(entry => entry.id === matchId);
     state.takenTeams[matchId] = Array.from({ length: item?.filled || 0 }, (_, index) => index + 1);
     return;
   }
-  const { collection, getDocs } = firebaseServices.firestore;
-  const teams = await getDocs(collection(firebaseServices.db, "matches", matchId, "teams"));
-  state.takenTeams[matchId] = teams.docs
-    .filter(team => team.data().status !== "open")
-    .map(team => Number(team.id))
+  const { data, error } = await supabaseServices.client
+    .from("match_teams")
+    .select("team_number")
+    .eq("match_id", matchId);
+  if (error) throw error;
+  state.takenTeams[matchId] = (data || [])
+    .map(team => Number(team.team_number))
     .filter(team => Number.isSafeInteger(team) && team > 0);
 }
 
 async function loadWalletData() {
-  if (!firebaseUser || !firebaseServices) return;
-  const { collection, doc, getDoc, getDocs, limit, orderBy, query } = firebaseServices.firestore;
-  const [wallet, transactions, topUpRequests] = await Promise.all([
-    getDoc(doc(firebaseServices.db, "users", firebaseUser.uid, "wallet", "summary")),
-    getDocs(query(
-      collection(firebaseServices.db, "users", firebaseUser.uid, "walletTransactions"),
-      orderBy("createdAt", "desc"),
-      limit(30)
-    )),
-    getDocs(query(
-      collection(firebaseServices.db, "users", firebaseUser.uid, "topUpRequests"),
-      orderBy("createdAt", "desc"),
-      limit(20)
-    ))
+  if (!supabaseUser || !supabaseServices) return;
+  const [walletResult, transactionsResult, topUpRequestsResult] = await Promise.all([
+    supabaseServices.client.from("wallets").select("balance_paise").eq("user_id", supabaseUser.uid).maybeSingle(),
+    supabaseServices.client.from("wallet_transactions")
+      .select("id,type,amount_paise,created_at")
+      .eq("user_id", supabaseUser.uid)
+      .order("created_at", { ascending: false })
+      .limit(30),
+    supabaseServices.client.from("top_up_requests")
+      .select("id,amount_paise,status,upi_reference,created_at")
+      .eq("user_id", supabaseUser.uid)
+      .order("created_at", { ascending: false })
+      .limit(20)
   ]);
-  state.walletBalancePaise = wallet.exists() && Number.isSafeInteger(wallet.data().balancePaise)
-    ? wallet.data().balancePaise
+  for (const result of [walletResult, transactionsResult, topUpRequestsResult]) {
+    if (result.error) throw result.error;
+  }
+  const wallet = walletResult.data;
+  state.walletBalancePaise = wallet && Number.isSafeInteger(wallet.balance_paise)
+    ? wallet.balance_paise
     : 0;
-  state.walletTransactions = transactions.docs.map(snapshot => {
-    const transaction = snapshot.data();
+  state.walletTransactions = (transactionsResult.data || []).map(transaction => {
     return {
-      id: snapshot.id,
+      id: transaction.id,
       label: transaction.type === "topup" ? "Manual UPI top-up approved" : "Match entry",
-      amountPaise: Number.isSafeInteger(transaction.amountPaise) ? transaction.amountPaise : 0,
-      createdAt: transaction.createdAt?.toMillis?.() || Date.now()
+      amountPaise: Number.isSafeInteger(transaction.amount_paise) ? transaction.amount_paise : 0,
+      createdAt: Date.parse(transaction.created_at) || Date.now()
     };
   });
-  state.topUpRequests = topUpRequests.docs.map(snapshot => {
-    const request = snapshot.data();
+  state.topUpRequests = (topUpRequestsResult.data || []).map(request => {
     return {
-      requestId: snapshot.id,
-      amountPaise: Number.isSafeInteger(request.amountPaise) ? request.amountPaise : 0,
+      requestId: request.id,
+      amountPaise: Number.isSafeInteger(request.amount_paise) ? request.amount_paise : 0,
       status: request.status,
-      upiReference: request.upiReference || "",
-      createdAt: request.createdAt?.toMillis?.() || Date.now()
+      upiReference: request.upi_reference || "",
+      createdAt: Date.parse(request.created_at) || Date.now()
     };
   });
   state.activeTopUp = state.topUpRequests.find(request =>
@@ -291,7 +287,7 @@ function setView(view) {
   $("#subtitle").textContent = {
     home: "FREE FIRE TOURNAMENTS",
     matches: "TOURNAMENT LIST",
-    wallet: firebaseConfigured ? "COIN WALLET" : "VIRTUAL COIN WALLET",
+    wallet: supabaseConfigured ? "COIN WALLET" : "VIRTUAL COIN WALLET",
     ranks: "PLAYER LEADERBOARD",
     profile: "MY PROFILE",
     mode: "SELECT A MATCH",
@@ -318,7 +314,7 @@ function homeView() {
     <section class="hero">
       <span>YOUR NEXT BOOYAH</span>
       <span><em>STARTS HERE</em></span>
-      <small>${firebaseConfigured ? "FIREBASE MODE • INR WALLET" : "DEMO PREVIEW • SIMULATED MATCHES & COINS"}</small>
+      <small>${supabaseConfigured ? "SUPABASE MODE • INR WALLET" : "DEMO PREVIEW • SIMULATED MATCHES & COINS"}</small>
     </section>
     <h2 class="section-title">🔥 TOURNAMENTS</h2>
     <div class="categories">
@@ -357,7 +353,7 @@ function matchView(item) {
   const teamSize = item.format === "Squad" ? 4 : item.format === "Duo" ? 2 : 1;
   const isResult = item.status === "results";
   const remaining = Math.max(0, Math.ceil((item.startAt - Date.now()) / 60_000));
-  const occupied = Math.min(item.slots, item.filled + (joined && !firebaseConfigured ? 1 : 0));
+  const occupied = Math.min(item.slots, item.filled + (joined && !supabaseConfigured ? 1 : 0));
   return `
     <button class="back" data-back="mode">← ${escapeHtml(mode?.title || "Matches")}</button>
     <section class="match-hero" style="background:linear-gradient(135deg,${item.colors[0]},${item.colors[1]})">
@@ -367,7 +363,7 @@ function matchView(item) {
     <div class="match-stats">
       <div><small>ENTRY / PLAYER</small><b>${formatEntryFee(item)}</b></div>
       <div><small>PRIZE POOL</small><b>${formatPrize(item)}</b></div>
-      <div><small>PER KILL</small><b>${firebaseConfigured ? formatCoinMoney(item.perKillPaise || 0) : `◈ ${formatCoins(item.perKill)}`}</b></div>
+      <div><small>PER KILL</small><b>${supabaseConfigured ? formatCoinMoney(item.perKillPaise || 0) : `◈ ${formatCoins(item.perKill)}`}</b></div>
     </div>
     <div class="card ${item.status === "live" ? "live" : ""}">
       <div class="card-head">
@@ -376,17 +372,17 @@ function matchView(item) {
         <span class="muted">${occupied} / ${item.slots} teams</span>
       </div>
       <h3>${isResult ? "Match results" : "Match information"}</h3>
-      <p class="muted">${isResult ? (firebaseConfigured ? "The match is completed." : "Results shown here are sample data for preview only.") : "Room ID and password are shared by the organizer shortly before the match. Never share your account password or payment credentials."}</p>
+      <p class="muted">${isResult ? (supabaseConfigured ? "The match is completed." : "Results shown here are sample data for preview only.") : "Room ID and password are shared by the organizer shortly before the match. Never share your account password or payment credentials."}</p>
       ${joined ? `<div class="registration"><b>Your team: ${escapeHtml(registration.team || "Team")}</b><small>${(registration.players || []).map(escapeHtml).join(" • ") || "Registration saved"}</small></div>` : ""}
-      ${isResult && !firebaseConfigured ? `<div class="result-list">${leaderboard.slice(0, 3).map((player, index) => `<div><b>#${index + 1} ${escapeHtml(player[0])}</b><span>${player[1]} kills • ◈ ${formatCoins(Math.max(0, item.prize - index * 20))}</span></div>`).join("")}</div>` : ""}
-      ${isResult && firebaseConfigured ? `<p class="muted">The organizer has not published verified results for this match.</p>` : ""}
+      ${isResult && !supabaseConfigured ? `<div class="result-list">${leaderboard.slice(0, 3).map((player, index) => `<div><b>#${index + 1} ${escapeHtml(player[0])}</b><span>${player[1]} kills • ◈ ${formatCoins(Math.max(0, item.prize - index * 20))}</span></div>`).join("")}</div>` : ""}
+      ${isResult && supabaseConfigured ? `<p class="muted">The organizer has not published verified results for this match.</p>` : ""}
       <div class="joinbar">
         <span class="muted">${joined ? "Registration confirmed" : item.status === "live" ? "Match is in progress" : `Starts in ${remaining} min`}</span>
         <span class="spacer"></span>
         ${joined || isResult ? `<button class="secondary" data-action="noop">${isResult ? "Results" : "Joined ✓"}</button>` : item.status === "live" ? "" : `<button class="primary" data-select-team="${item.id}">Choose team</button>`}
       </div>
     </div>
-    <div class="card"><h3>Match rules</h3><p class="muted">${firebaseConfigured ? "Entry fees are debited from your coin wallet at 1 coin = ₹1. Prizes are subject to organizer verification and applicable terms." : "Play fairly and follow the organizer’s instructions. Any entry fee or prize shown in this preview is demo-only and is not a real payment or guaranteed payout."}</p><p class="muted">Team size: ${teamSize} • Teams: ${item.slots}</p></div>`;
+    <div class="card"><h3>Match rules</h3><p class="muted">${supabaseConfigured ? "Entry fees are debited from your coin wallet at 1 coin = ₹1. Prizes are subject to organizer verification and applicable terms." : "Play fairly and follow the organizer’s instructions. Any entry fee or prize shown in this preview is demo-only and is not a real payment or guaranteed payout."}</p><p class="muted">Team size: ${teamSize} • Teams: ${item.slots}</p></div>`;
 }
 
 function positionsView() {
@@ -407,7 +403,7 @@ function positionsView() {
   return `
     <button class="back" data-back="match">← Match details</button>
     <h2 class="section-title">SELECT YOUR TEAM</h2>
-    <p class="muted">Choose an available team for ${escapeHtml(item.format)}. Player names are saved with your ${firebaseConfigured ? "account" : "demo registration"}.</p>
+    <p class="muted">Choose an available team for ${escapeHtml(item.format)}. Player names are saved with your ${supabaseConfigured ? "account" : "demo registration"}.</p>
     <div class="team-grid">${teams}</div>
     ${selected ? `<button class="primary full continue-button" data-action="continue-team">Continue with Team ${String(selected).padStart(2, "0")}</button>` : ""}`;
 }
@@ -423,13 +419,13 @@ function confirmView() {
     <div class="card">
       <div class="card-head"><span>${item.art}</span><b>${escapeHtml(item.title)} • ${item.format}</b><span class="spacer"></span><span>Team ${String(state.selectedTeam).padStart(2, "0")}</span></div>
       <p class="muted">Entry fee: ${formatEntryFee(item)} × ${teamSize} player${teamSize > 1 ? "s" : ""}</p>
-      <div class="confirm-total"><span>${firebaseConfigured ? "Total entry fee" : "Total demo entry"}</span><b>${firebaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</b></div>
-      <p class="muted">${firebaseConfigured ? `Wallet balance: ${formatCoinAmount(state.walletBalancePaise)} (${formatRupees(state.walletBalancePaise)})` : `Demo wallet balance: ◈ ${formatCoins(state.balance)}`}</p>
+      <div class="confirm-total"><span>${supabaseConfigured ? "Total entry fee" : "Total demo entry"}</span><b>${supabaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</b></div>
+      <p class="muted">${supabaseConfigured ? `Wallet balance: ${formatCoinAmount(state.walletBalancePaise)} (${formatRupees(state.walletBalancePaise)})` : `Demo wallet balance: ◈ ${formatCoins(state.balance)}`}</p>
     </div>
     <form id="teamForm" class="team-form">
       ${Array.from({ length: teamSize }, (_, index) => `<label>Player ${index + 1} in-game name<input name="player${index}" maxlength="24" autocomplete="off" placeholder="Enter in-game name" required></label>`).join("")}
-      <button class="primary full" type="submit" ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? "disabled" : ""}>Confirm team • ${firebaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</button>
-      ${(firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? `<button class="secondary full" type="button" data-action="${firebaseConfigured ? "wallet" : "add-coins"}">${firebaseConfigured ? "Add coins to wallet" : "Add demo coins"}</button>` : ""}
+      <button class="primary full" type="submit" ${(supabaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? "disabled" : ""}>Confirm team • ${supabaseConfigured ? formatCoinMoney(total * 100) : `◈ ${formatCoins(total)}`}</button>
+      ${(supabaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) ? `<button class="secondary full" type="button" data-action="${supabaseConfigured ? "wallet" : "add-coins"}">${supabaseConfigured ? "Add coins to wallet" : "Add demo coins"}</button>` : ""}
     </form>`;
 }
 
@@ -446,8 +442,8 @@ function matchesView() {
 }
 
 function walletView() {
-  if (firebaseConfigured) {
-    if (!firebaseUser) {
+  if (supabaseConfigured) {
+    if (!supabaseUser) {
       return `<h2 class="section-title">COIN WALLET</h2><div class="empty"><p>Sign in to access your wallet.</p><button class="primary" data-action="profile">Sign in</button></div>`;
     }
     const upiId = String(window.PAYMENT_CONFIG?.upiId || "").trim();
@@ -464,7 +460,7 @@ function walletView() {
         <p class="muted">1 coin = ₹1 • Current value: ${formatRupees(state.walletBalancePaise)}</p>
       </div>
       <h2 class="section-title">ADD COINS VIA UPI</h2>
-      ${!upiAvailable ? `<p class="payment-note muted">Set an approved receiving UPI ID in <code>firebase-config.js</code> to accept deposits.</p>` : ""}
+      ${!upiAvailable ? `<p class="payment-note muted">Set an approved receiving UPI ID in <code>supabase-config.js</code> to accept deposits.</p>` : ""}
       <div class="action-grid topup-grid">
         ${[10_000, 50_000, 100_000, 500_000, 1_000_000].map(amount =>
           `<button class="add" data-topup="${amount}" ${upiAvailable ? "" : "disabled"}>Add ${formatCoinAmount(amount)} (${formatRupees(amount)})</button>`).join("")}
@@ -513,7 +509,7 @@ function walletView() {
 }
 
 function ranksView() {
-  if (firebaseConfigured) {
+  if (supabaseConfigured) {
     return `<h2 class="section-title">PLAYER RANKS</h2><div class="empty">Verified rankings will appear here after match results are published.</div>
       <h2 class="section-title">SUPPORT & SOCIAL</h2>
       <button class="menu-row" data-action="support"><span>🎧</span><b>Customer Support</b><span>›</span></button>
@@ -530,39 +526,37 @@ function ranksView() {
 }
 
 function profileView() {
-  const displayName = firebaseUser?.displayName || firebaseUser?.email?.split("@")[0] || "Player_X";
+  const displayName = supabaseUser?.displayName || supabaseUser?.email?.split("@")[0] || "Player_X";
   const cloudStatus = {
-    demo: "Firebase isn’t configured. Demo mode is active.",
-    connecting: "Connecting to Firebase…",
-    ready: "Connected to Firebase. Sign in to sync your account.",
-    connected: firebaseConfig.appCheckSiteKey
-      ? "Account, coin wallet, and team registrations sync with Firebase."
-      : "Firebase connected. Add the App Check reCAPTCHA site key to enable payments and match actions.",
-    error: "Firebase connection failed. Check project settings and try again."
-  }[firebaseStatus];
-  const accountPanel = firebaseUser ? `
+    demo: "Supabase isn’t configured. Demo mode is active.",
+    connecting: "Connecting to Supabase…",
+    ready: "Connected to Supabase. Sign in to sync your account.",
+    connected: "Account, coin wallet, and team registrations sync with Supabase.",
+    error: "Supabase connection failed. Check project settings and try again."
+  }[supabaseStatus];
+  const accountPanel = supabaseUser ? `
     <div class="profile-card cloud-account">
       <div class="avatar">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div>
-      <div class="account-info"><b>${escapeHtml(displayName)}</b><small>${escapeHtml(firebaseUser.email || "")}</small></div>
+      <div class="account-info"><b>${escapeHtml(displayName)}</b><small>${escapeHtml(supabaseUser.email || "")}</small></div>
       <button class="secondary" data-auth="signout">Sign out</button>
     </div>
     <p class="muted cloud-status">${cloudStatus}</p>
   ` : `
     <section class="auth-card">
-      <h2 class="section-title">FIREBASE ACCOUNT</h2>
+      <h2 class="section-title">SUPABASE ACCOUNT</h2>
       <p class="muted">${cloudStatus}</p>
-      ${firebaseConfigured ? `
+      ${supabaseConfigured ? `
         <form class="auth-form" id="authForm">
           <input name="name" autocomplete="name" placeholder="Display name (for new accounts)">
           <input name="email" type="email" autocomplete="email" placeholder="Email address" required>
           <input name="password" type="password" autocomplete="current-password" placeholder="Password (6+ characters)" minlength="6" required>
           <div class="auth-actions">
-            <button class="primary" type="button" data-auth="register" ${firebaseStatus === "connecting" ? "disabled" : ""}>Create account</button>
-            <button class="secondary" type="button" data-auth="signin" ${firebaseStatus === "connecting" ? "disabled" : ""}>Sign in</button>
+            <button class="primary" type="button" data-auth="register" ${supabaseStatus === "connecting" ? "disabled" : ""}>Create account</button>
+            <button class="secondary" type="button" data-auth="signin" ${supabaseStatus === "connecting" ? "disabled" : ""}>Sign in</button>
           </div>
         </form>
         <button class="text-button" data-auth="reset">Send password reset email</button>
-      ` : `<p class="muted">Add your Firebase web app settings to <code>firebase-config.js</code> to enable sign-in.</p>`}
+      ` : `<p class="muted">Add your Supabase web app settings to <code>supabase-config.js</code> to enable sign-in.</p>`}
     </section>
   `;
   const adminPanel = state.isAdmin ? `
@@ -596,11 +590,11 @@ function profileView() {
     </section>` : "";
   return `
     ${accountPanel}
-    <div class="profile-card"><div class="avatar">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div><div><small>PLAYER</small><b>${escapeHtml(displayName)}</b><small>${firebaseUser ? `ID ${escapeHtml(firebaseUser.uid.slice(0, 8))}` : "Demo account"}</small></div></div>
+    <div class="profile-card"><div class="avatar">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div><div><small>PLAYER</small><b>${escapeHtml(displayName)}</b><small>${supabaseUser ? `ID ${escapeHtml(supabaseUser.uid.slice(0, 8))}` : "Demo account"}</small></div></div>
     <div class="profile-stats">
       <div><b>${Object.keys(state.joined).length}</b><small>MATCHES</small></div>
       <div><b>${state.wins}</b><small>WINS</small></div>
-      <div><b>${firebaseConfigured ? formatCoins(state.walletBalancePaise / 100) : formatCoins(state.balance)}</b><small>${firebaseConfigured ? "COINS" : "DEMO BALANCE"}</small></div>
+      <div><b>${supabaseConfigured ? formatCoins(state.walletBalancePaise / 100) : formatCoins(state.balance)}</b><small>${supabaseConfigured ? "COINS" : "DEMO BALANCE"}</small></div>
     </div>
     ${adminPanel}
     ${[
@@ -633,17 +627,13 @@ async function confirmTeam(event) {
     showToast("Choose an available team first");
     return;
   }
-  if (firebaseConfigured && !firebaseUser) {
+  if (supabaseConfigured && !supabaseUser) {
     showToast("Sign in to join and sync tournaments");
     setView("profile");
     return;
   }
-  if (firebaseConfigured && firebaseStatus !== "connected") {
-    showToast("Firebase is not ready. Try again shortly.");
-    return;
-  }
-  if (firebaseConfigured && !firebaseConfig.appCheckSiteKey) {
-    showToast("Add the Firebase App Check site key before enabling account actions.");
+  if (supabaseConfigured && supabaseStatus !== "connected") {
+    showToast("Supabase is not ready. Try again shortly.");
     return;
   }
   if (pendingJoins.has(item.id)) return;
@@ -653,8 +643,8 @@ async function confirmTeam(event) {
   }
   const teamSize = item.teamSize || (item.format === "Squad" ? 4 : item.format === "Duo" ? 2 : 1);
   const total = item.fee * teamSize;
-  if (firebaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) {
-    showToast(firebaseConfigured ? "Not enough coins in your wallet" : "Not enough demo coins");
+  if (supabaseConfigured ? state.walletBalancePaise < total * 100 : state.balance < total) {
+    showToast(supabaseConfigured ? "Not enough coins in your wallet" : "Not enough demo coins");
     return;
   }
   const form = $("#teamForm");
@@ -668,10 +658,14 @@ async function confirmTeam(event) {
   const registration = { team: state.selectedTeam, players, joinedAt: Date.now() };
   pendingJoins.add(item.id);
   try {
-    if (firebaseConfigured) {
-      const join = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "joinMatch");
-      const result = await join({ matchId: item.id, team: registration.team, players: registration.players });
-      state.walletBalancePaise = result.data.balancePaise;
+    if (supabaseConfigured) {
+      const { data, error } = await supabaseServices.client.rpc("join_match", {
+        p_match_id: item.id,
+        p_team_number: registration.team,
+        p_players: registration.players
+      });
+      if (error) throw error;
+      state.walletBalancePaise = data.balancePaise;
       item.filled += 1;
       state.takenTeams[item.id] = [...(state.takenTeams[item.id] || []), registration.team];
       state.joined[item.id] = registration;
@@ -697,20 +691,16 @@ async function confirmTeam(event) {
     pendingJoins.delete(item.id);
   }
   state.selectedTeam = null;
-  showToast(firebaseConfigured
+  showToast(supabaseConfigured
     ? `Team registered • ${formatCoinMoney(total * 100)} debited`
     : total ? `Demo team registered • ${total} coins` : "Demo team registered for free!");
   setView("match");
 }
 
 async function startManualTopUp(amountPaise) {
-  if (!firebaseUser || !firebaseServices || firebaseStatus !== "connected") {
-    showToast("Sign in and connect Firebase to add coins.");
+  if (!supabaseUser || !supabaseServices || supabaseStatus !== "connected") {
+    showToast("Sign in and connect Supabase to add coins.");
     setView("profile");
-    return;
-  }
-  if (!firebaseConfig.appCheckSiteKey) {
-    showToast("Add the Firebase App Check site key before enabling deposits.");
     return;
   }
   const upiId = String(window.PAYMENT_CONFIG?.upiId || "").trim();
@@ -719,9 +709,11 @@ async function startManualTopUp(amountPaise) {
     return;
   }
   try {
-    const createRequest = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "createTopUpRequest");
-    const result = await createRequest({ amountPaise });
-    state.activeTopUp = { ...result.data, status: "awaiting_payment" };
+    const { data, error } = await supabaseServices.client.rpc("create_top_up_request", {
+      p_amount_paise: amountPaise
+    });
+    if (error) throw error;
+    state.activeTopUp = { requestId: data.requestId, amountPaise: data.amountPaise, status: "awaiting_payment" };
     await loadWalletData();
     setView("wallet");
     showToast("Top-up request ready. Pay by UPI, then submit its transaction reference.");
@@ -734,18 +726,14 @@ async function startManualTopUp(amountPaise) {
 async function submitTopUpReference(event) {
   event.preventDefault();
   const form = $("#topupProofForm");
-  if (!form?.reportValidity() || !firebaseServices) return;
-  if (!firebaseConfig.appCheckSiteKey) {
-    showToast("Add the Firebase App Check site key before enabling deposits.");
-    return;
-  }
+  if (!form?.reportValidity() || !supabaseServices) return;
   const values = new FormData(form);
   try {
-    const submit = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "submitTopUpReference");
-    await submit({
-      requestId: String(values.get("requestId") || ""),
-      upiReference: String(values.get("upiReference") || "").trim()
+    const { error } = await supabaseServices.client.rpc("submit_top_up_reference", {
+      p_request_id: String(values.get("requestId") || ""),
+      p_upi_reference: String(values.get("upiReference") || "").trim()
     });
+    if (error) throw error;
     await loadWalletData();
     if (state.isAdmin) await loadPendingTopUps();
     render();
@@ -757,23 +745,33 @@ async function submitTopUpReference(event) {
 }
 
 async function loadPendingTopUps() {
-  if (!state.isAdmin || !firebaseServices) return;
-  const list = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "listPendingTopUps");
-  const result = await list();
-  state.pendingTopUps = Array.isArray(result.data.requests) ? result.data.requests : [];
+  if (!state.isAdmin || !supabaseServices) return;
+  const { data, error } = await supabaseServices.client.rpc("list_pending_top_ups");
+  if (error) throw error;
+  state.pendingTopUps = (data || []).map(request => ({
+    uid: request.user_id,
+    requestId: request.request_id,
+    amountPaise: request.amount_paise,
+    upiReference: request.upi_reference,
+    submittedAt: Date.parse(request.submitted_at) || Date.now()
+  }));
 }
 
 async function reviewPendingTopUp(uid, requestId, decision) {
-  if (!firebaseServices || !state.isAdmin || !firebaseConfig.appCheckSiteKey) {
-    showToast("Admin access and Firebase App Check are required.");
+  if (!supabaseServices || !state.isAdmin) {
+    showToast("Admin access is required.");
     return;
   }
   try {
-    const review = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "reviewTopUp");
-    const result = await review({ uid, requestId, decision });
-    if (uid === firebaseUser.uid) state.walletBalancePaise = result.data.balancePaise;
+    const { data, error } = await supabaseServices.client.rpc("review_top_up", {
+      p_user_id: uid,
+      p_request_id: requestId,
+      p_decision: decision
+    });
+    if (error) throw error;
+    if (uid === supabaseUser.uid) state.walletBalancePaise = data.balancePaise;
     await loadPendingTopUps();
-    if (uid === firebaseUser.uid) await loadWalletData();
+    if (uid === supabaseUser.uid) await loadWalletData();
     render();
     showToast(decision === "approve" ? "Payment approved and coins credited." : "Payment request rejected.");
   } catch (error) {
@@ -815,7 +813,7 @@ document.addEventListener("click", event => {
   if (selectTeam) {
     state.matchId = selectTeam.dataset.selectTeam;
     state.selectedTeam = null;
-    state.loadingTeams = firebaseConfigured;
+    state.loadingTeams = supabaseConfigured;
     setView("positions");
     void loadTeamAvailability(state.matchId).then(() => {
       state.loadingTeams = false;
@@ -843,7 +841,7 @@ document.addEventListener("click", event => {
     if (value === "browse") setView("home");
     if (value === "continue-team" && state.selectedTeam) setView("confirm");
     if (value === "add-coins") {
-      if (!firebaseConfigured) {
+      if (!supabaseConfigured) {
         state.balance += 100;
         state.txns.unshift({ label: "Demo coin top-up", amount: 100, time: "Just now" });
         saveState();
@@ -883,50 +881,42 @@ main.addEventListener("submit", event => {
   if (event.target.id === "topupProofForm") void submitTopUpReference(event);
 });
 
-async function syncFirebaseUser(user) {
-  const { collection, doc, getDoc, getDocs, serverTimestamp, setDoc } = firebaseServices.firestore;
-  const profileRef = doc(firebaseServices.db, "users", user.uid);
-  const profile = await getDoc(profileRef);
-  if (!profile.exists()) {
-    await setDoc(profileRef, {
-      displayName: user.displayName || user.email?.split("@")[0] || "Player",
-      updatedAt: serverTimestamp()
-    });
-  }
-  const registrations = await getDocs(collection(firebaseServices.db, "users", user.uid, "registrations"));
-  state.joined = Object.fromEntries(registrations.docs.map(registration => [
-    registration.id,
+async function syncSupabaseUser(user) {
+  const [profileResult, registrationsResult] = await Promise.all([
+    supabaseServices.client.from("profiles").select("role").eq("id", user.id).single(),
+    supabaseServices.client.from("registrations")
+      .select("match_id,joined_at,team_number,players")
+      .eq("user_id", user.id)
+  ]);
+  if (profileResult.error) throw profileResult.error;
+  if (registrationsResult.error) throw registrationsResult.error;
+  state.joined = Object.fromEntries((registrationsResult.data || []).map(registration => [
+    registration.match_id,
     {
-      joinedAt: registration.data().joinedAt?.toMillis?.() || Date.now(),
-      team: registration.data().team || null,
-      players: Array.isArray(registration.data().players) ? registration.data().players : []
+      joinedAt: Date.parse(registration.joined_at) || Date.now(),
+      team: registration.team_number || null,
+      players: Array.isArray(registration.players) ? registration.players : []
     }
   ]));
-  const token = await user.getIdTokenResult();
-  state.isAdmin = token.claims.admin === true;
+  state.isAdmin = profileResult.data.role === "admin";
 }
 
 async function createMatchFromForm(event) {
   event.preventDefault();
   const form = $("#adminMatchForm");
-  if (!form?.reportValidity() || !firebaseServices) return;
-  if (!firebaseConfig.appCheckSiteKey) {
-    showToast("Add the Firebase App Check site key before enabling admin actions.");
-    return;
-  }
+  if (!form?.reportValidity() || !supabaseServices) return;
   const values = new FormData(form);
   const startAtValue = String(values.get("startAt") || "");
-  const payload = {
-    title: String(values.get("title") || "").trim(),
-    modeId: String(values.get("modeId") || ""),
-    teamSize: Number(values.get("teamSize")),
-    capacity: Number(values.get("capacity")),
-    feeRupees: Number(values.get("feeRupees")),
-    startAt: new Date(startAtValue).toISOString()
-  };
   try {
-    const create = firebaseServices.functionsSdk.httpsCallable(firebaseServices.functions, "createMatch");
-    await create(payload);
+    const { error } = await supabaseServices.client.rpc("create_match", {
+      p_title: String(values.get("title") || "").trim(),
+      p_mode_id: String(values.get("modeId") || ""),
+      p_team_size: Number(values.get("teamSize")),
+      p_capacity: Number(values.get("capacity")),
+      p_fee_rupees: Number(values.get("feeRupees")),
+      p_start_at: new Date(startAtValue).toISOString()
+    });
+    if (error) throw error;
     await loadRemoteMatches();
     showToast("Match published.");
     setView("home");
@@ -936,31 +926,31 @@ async function createMatchFromForm(event) {
   }
 }
 
-function firebaseErrorMessage(error) {
+function supabaseErrorMessage(error) {
   const messages = {
-    "auth/email-already-in-use": "That email already has an account.",
-    "auth/invalid-email": "Enter a valid email address.",
-    "auth/invalid-credential": "Email or password is incorrect.",
-    "auth/weak-password": "Choose a stronger password (at least 6 characters).",
-    "auth/too-many-requests": "Too many attempts. Try again later.",
-    "auth/operation-not-allowed": "Enable Email/Password sign-in in Firebase Authentication."
+    email_exists: "That email already has an account.",
+    invalid_credentials: "Email or password is incorrect.",
+    weak_password: "Choose a stronger password (at least 6 characters).",
+    email_address_invalid: "Enter a valid email address.",
+    over_request_rate_limit: "Too many attempts. Try again later."
   };
-  return messages[error.code] || error.message || "Firebase request failed.";
+  return messages[error.code] || error.message || "Supabase request failed.";
 }
 
 async function handleAuthAction(action) {
   if (action === "signout") {
     try {
-      await firebaseServices.authSdk.signOut(firebaseServices.auth);
+      const { error } = await supabaseServices.client.auth.signOut();
+      if (error) throw error;
       showToast("Signed out");
     } catch (error) {
       console.error("Could not sign out:", error);
-      showToast(firebaseErrorMessage(error));
+      showToast(supabaseErrorMessage(error));
     }
     return;
   }
-  if (!firebaseServices) {
-    showToast("Firebase is not connected yet.");
+  if (!supabaseServices) {
+    showToast("Supabase is not connected yet.");
     return;
   }
   const form = $("#authForm");
@@ -969,15 +959,14 @@ async function handleAuthAction(action) {
   const email = String(values.get("email") || "").trim();
   const password = String(values.get("password") || "");
   const name = String(values.get("name") || "").trim();
-  const { auth, authSdk } = firebaseServices;
-
   try {
     if (action === "reset") {
       if (!email || !form.elements.email.checkValidity()) {
         form.elements.email.reportValidity();
         return;
       }
-      await authSdk.sendPasswordResetEmail(auth, email);
+      const { error } = await supabaseServices.client.auth.resetPasswordForEmail(email);
+      if (error) throw error;
       showToast("Password reset email sent");
       return;
     }
@@ -989,103 +978,90 @@ async function handleAuthAction(action) {
         form.elements.name.setCustomValidity("");
         return;
       }
-      const credential = await authSdk.createUserWithEmailAndPassword(auth, email, password);
-      await authSdk.updateProfile(credential.user, { displayName: name });
-      firebaseUser = credential.user;
-      await syncFirebaseUser(credential.user);
-      firebaseStatus = "connected";
-      showToast("Account created and connected");
+      const { data, error } = await supabaseServices.client.auth.signUp({
+        email,
+        password,
+        options: { data: { display_name: name } }
+      });
+      if (error) throw error;
+      if (data.session) showToast("Account created and connected");
+      else showToast("Account created. Check your email to confirm, then sign in.");
     } else if (action === "signin") {
-      await authSdk.signInWithEmailAndPassword(auth, email, password);
+      const { error } = await supabaseServices.client.auth.signInWithPassword({ email, password });
+      if (error) throw error;
       showToast("Signed in");
     }
     render();
   } catch (error) {
-    console.error("Firebase authentication failed:", error);
-    showToast(firebaseErrorMessage(error));
+    console.error("Supabase authentication failed:", error);
+    showToast(supabaseErrorMessage(error));
   }
 }
 
-async function initializeFirebase() {
-  if (!firebaseConfigured) return;
+async function handleSupabaseAuthState(user) {
+  supabaseUser = user ? {
+    ...user,
+    uid: user.id,
+    displayName: user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split("@")[0]
+  } : null;
+  state.joined = {};
+  state.isAdmin = false;
+  state.walletBalancePaise = 0;
+  state.walletTransactions = [];
+  state.topUpRequests = [];
+  state.activeTopUp = null;
+  state.pendingTopUps = [];
+
+  if (!user) {
+    supabaseStatus = "ready";
+    render();
+    return;
+  }
+
+  supabaseStatus = "connecting";
+  render();
   try {
-    const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
-    const [appSdk, authSdk, firestoreSdk, functionsSdk, appCheckSdk] = await Promise.all([
-      import(`${base}/firebase-app.js`),
-      import(`${base}/firebase-auth.js`),
-      import(`${base}/firebase-firestore.js`),
-      import(`${base}/firebase-functions.js`),
-      import(`${base}/firebase-app-check.js`)
-    ]);
-    const app = appSdk.initializeApp(firebaseConfig);
-    const auth = authSdk.getAuth(app);
-    const db = firestoreSdk.getFirestore(app);
-    const functions = functionsSdk.getFunctions(app, "asia-south1");
-    if (firebaseConfig.appCheckSiteKey) {
-      appCheckSdk.initializeAppCheck(app, {
-        provider: new appCheckSdk.ReCaptchaV3Provider(firebaseConfig.appCheckSiteKey),
-        isTokenAutoRefreshEnabled: true
-      });
+    await syncSupabaseUser(user);
+    await loadWalletData();
+    supabaseStatus = "connected";
+    if (state.isAdmin) {
+      try {
+        await loadPendingTopUps();
+      } catch (error) {
+        console.error("Could not load admin top-up queue:", error);
+        showToast("Could not load manual UPI approvals.");
+      }
     }
-    firebaseServices = {
-      auth,
-      db,
-      functions,
-      authSdk,
-      firestore: firestoreSdk,
-      functionsSdk
+  } catch (error) {
+    supabaseStatus = "error";
+    console.error("Could not sync Supabase account:", error);
+    showToast("Signed in, but cloud data could not be loaded. Check the Supabase schema and access policies.");
+  }
+  render();
+}
+
+async function initializeSupabase() {
+  if (!supabaseConfigured) return;
+  try {
+    const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+    supabaseServices = {
+      client: createClient(supabaseConfig.url, supabaseConfig.anonKey)
     };
     try {
       await loadRemoteMatches();
     } catch (error) {
       matchInstances = [];
-      firebaseStatus = "error";
+      supabaseStatus = "error";
       console.error("Could not load live matches:", error);
-      showToast("Could not load matches from Firebase.");
+      showToast("Could not load matches from Supabase.");
     }
-    authSdk.onAuthStateChanged(auth, async user => {
-      firebaseUser = user;
-      state.joined = {};
-      state.isAdmin = false;
-      state.walletBalancePaise = 0;
-      state.walletTransactions = [];
-      state.topUpRequests = [];
-      state.activeTopUp = null;
-      state.pendingTopUps = [];
-      if (user) {
-        firebaseStatus = "connecting";
-        render();
-        try {
-          await syncFirebaseUser(user);
-          await loadWalletData();
-          firebaseStatus = "connected";
-          if (state.isAdmin) {
-            try {
-              await loadPendingTopUps();
-            } catch (error) {
-              console.error("Could not load admin top-up queue:", error);
-              showToast("Could not load manual UPI approvals.");
-            }
-          }
-        } catch (error) {
-          firebaseStatus = "error";
-          console.error("Could not sync Firebase account:", error);
-          showToast("Signed in, but cloud data could not be loaded. Check Firestore rules.");
-        }
-      } else {
-        firebaseStatus = "ready";
-      }
-      render();
-    }, error => {
-      firebaseStatus = "error";
-      console.error("Firebase auth state listener failed:", error);
-      showToast(firebaseErrorMessage(error));
-      render();
+    supabaseServices.client.auth.onAuthStateChange((_event, session) => {
+      queueMicrotask(() => void handleSupabaseAuthState(session?.user || null));
     });
   } catch (error) {
-    firebaseStatus = "error";
-    console.error("Could not initialize Firebase:", error);
-    showToast("Could not connect to Firebase. Check your web app settings.");
+    supabaseStatus = "error";
+    console.error("Could not initialize Supabase:", error);
+    showToast("Could not connect to Supabase. Check the project URL and anon key.");
     render();
   }
 }
@@ -1094,4 +1070,4 @@ $("#brand").addEventListener("click", () => setView("home"));
 $("#balanceBtn").addEventListener("click", () => setView("wallet"));
 
 render();
-void initializeFirebase();
+void initializeSupabase();

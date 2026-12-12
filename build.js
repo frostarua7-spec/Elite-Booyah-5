@@ -3,8 +3,9 @@ const path = require("path");
 
 const root = __dirname;
 const output = path.join(root, "dist");
-const files = ["index.html", "styles.css", "app.js", "firebase-config.js", "manifest.json", "favicon.svg"];
+const files = ["index.html", "styles.css", "app.js", "supabase-config.js", "manifest.json", "favicon.svg"];
 
+fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
 
 for (const filename of files) {
