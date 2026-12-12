@@ -1,0 +1,54 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read: if owns(userId);
+      allow create: if owns(userId)
+        && request.resource.data.keys().hasOnly(['displayName', 'updatedAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 80
+        && request.resource.data.updatedAt == request.time;
+      allow update: if owns(userId)
+        && request.resource.data.keys().hasOnly(['displayName', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 80
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+
+      match /registrations/{tournamentId} {
+        allow read: if owns(userId);
+        allow write: if false;
+      }
+
+      match /wallet/{walletId} {
+        allow read: if owns(userId) && walletId == "summary";
+        allow write: if false;
+      }
+
+      match /walletTransactions/{transactionId} {
+        allow read: if owns(userId);
+        allow write: if false;
+      }
+    }
+
+    match /matches/{matchId} {
+      allow read: if true;
+      allow write: if false;
+
+      match /teams/{teamId} {
+        allow read: if true;
+        allow write: if false;
+      }
+    }
+
+    match /walletPayments/{paymentId} {
+      allow read, write: if false;
+    }
+  }
+}

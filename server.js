@@ -2,7 +2,9 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 
-const root = __dirname;
+const root = process.env.NODE_ENV === "production"
+  ? path.join(__dirname, "dist")
+  : __dirname;
 const types = {
   ".html": "text/html",
   ".css": "text/css",
@@ -21,7 +23,8 @@ http.createServer((req, res) => {
   }
   const requested = pathname === "/" ? "/index.html" : pathname;
   const file = path.resolve(root, "." + requested);
-  if (!file.startsWith(root)) {
+  const relative = path.relative(root, file);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     res.writeHead(403).end("Forbidden");
     return;
   }
